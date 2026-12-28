@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
+import documentos
 import riesgo
 
 # ── Configuración ──────────────────────────────────────────────────────────────
@@ -60,6 +61,15 @@ def cargar_clasificador(device=None):
     return model, device
 
 
+def cargar_referencia(device):
+    """Imágenes de referencia para descartar lo que no es un documento."""
+    return torch.load(
+        os.path.join(MODELOS_DIR, "doc_reference.pth"),
+        map_location=device,
+        weights_only=True,
+    )
+
+
 def cargar_modelo_riesgo():
     with open(os.path.join(MODELOS_DIR, "risk_model.pkl"), "rb") as f:
         paquete = pickle.load(f)  # nosec B301
@@ -69,6 +79,7 @@ def cargar_modelo_riesgo():
 # Carga al iniciar
 print("Cargando modelos...")
 clf_doc, device = cargar_clasificador()
+referencia_doc = cargar_referencia(device)
 clf_riesgo, RANGO_ENTRENADO = cargar_modelo_riesgo()
 print("✅ Modelos listos")
 
@@ -185,6 +196,14 @@ def onboarding(cliente: ClienteRequest):
     tensor = transform_inferencia(img).unsqueeze(0).to(device)
 
     with torch.no_grad():
+        features = documentos.extraer_features(clf_doc, tensor)
+        if not documentos.es_documento(features, referencia_doc).item():
+            raise HTTPException(
+                status_code=422,
+                detail="La imagen no parece un documento admitido "
+                       "(INE, CURP, comprobante de domicilio o estado de cuenta). "
+                       "Envía otra foto.",
+            )
         logits = clf_doc(tensor)
         probs = torch.softmax(logits, dim=1)[0]
         idx_doc = probs.argmax().item()

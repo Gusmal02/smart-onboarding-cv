@@ -72,7 +72,7 @@ Imagen del documento + Datos del cliente
 | Contenedorización | Docker (usuario no-root) |
 | CI/CD + SAST | GitHub Actions + Bandit |
 | Gestión de entorno | uv (Astral) |
-| Testing | pytest (49 pruebas: unitarias, HTTP y de calidad de modelos) |
+| Testing | pytest (62 pruebas: unitarias, HTTP y de calidad de modelos) |
 
 ## Métricas
 
@@ -89,6 +89,11 @@ rendimiento con documentos o clientes reales (ver [Limitaciones](#limitaciones))
 
 El color es aleatorio en todas las clases, así que el modelo debe fijarse en el
 contenido (foto, código, gráfica o tabla) y no en un atajo visual.
+
+**Imágenes que no son documentos.** Antes de clasificar, la imagen se compara con
+las de entrenamiento y se descarta si no se parece a ninguna. Se probó con fotos
+reales, formas, tableros, ruido y formularios de otro tipo, que nunca se usan al
+entrenar. Se admite el 99.5% de los documentos de test.
 
 ### Modelo de riesgo
 
@@ -115,7 +120,9 @@ probabilidad de impago.
 
 ## Limitaciones
 
-- Las imágenes son sintéticas: el clasificador no se ha probado con documentos reales.
+- Las imágenes son sintéticas: el clasificador no se ha probado con documentos
+  reales, y es probable que descarte muchos por no parecerse a los de entrenamiento.
+- No verifica la autenticidad del documento ni que pertenezca al cliente.
 - El autor del dataset de riesgo indica que sus columnas simulan datos de buró, y
   no son de México. Los importes están en la moneda del dataset, no en pesos.
 - Usarlo en producción exigiría datos propios, análisis de sesgo (la edad es una
@@ -124,6 +131,8 @@ probabilidad de impago.
 ## Validación de entradas
 
 - Datos imposibles (edad menor de 18, montos negativos, NaN…): la API responde **422**.
+- Imágenes que no parecen un documento admitido: también **422**, sin decisión de
+  crédito, y se pide otra foto.
 - Valores posibles pero fuera del rango de entrenamiento (por ejemplo, un monto
   mayor de 35,000): nunca se aprueban solos, pasan a **REVISIÓN MANUAL**.
 
@@ -161,7 +170,7 @@ docker run -p 8000:8000 smart-onboarding-cv
 
 ```bash
 pytest tests/ -v
-# 49 passed (requiere haber ejecutado antes los pasos 3 y 4)
+# 62 passed (requiere haber ejecutado antes los pasos 3 y 4)
 ```
 
 ## Ejemplo de uso

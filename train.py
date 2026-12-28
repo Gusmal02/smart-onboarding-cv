@@ -21,6 +21,7 @@ from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test
 from torch.utils.data import DataLoader, Dataset
 from torchvision import models, transforms
 
+import documentos
 import riesgo
 from generate_data import CLASES, IMG_DIR, IMG_TEST_DIR
 
@@ -93,6 +94,27 @@ def evaluar_clasificador(model, loader, criterion, device):
     return loss / total, correct / total
 
 
+def features_de(model, samples, device):
+    loader = DataLoader(DocumentDataset(samples, transform_eval), batch_size=32)
+    model.eval()
+    with torch.no_grad():
+        return torch.cat([
+            documentos.extraer_features(model, imgs.to(device)).cpu() for imgs, _ in loader
+        ])
+
+
+def guardar_referencia(model, train_samples, val_samples, test_samples, device):
+    """Guarda con qué comparar para descartar imágenes que no son documentos."""
+    referencia = documentos.crear_referencia(
+        features_de(model, train_samples, device), features_de(model, val_samples, device)
+    )
+    torch.save(referencia, os.path.join(MODELS_DIR, "doc_reference.pth"))
+    admitidos = documentos.es_documento(features_de(model, test_samples, device), referencia)
+    tasa = admitidos.float().mean().item()
+    print(f"Documentos de test admitidos: {100*tasa:.1f}%")
+    return tasa
+
+
 def entrenar_clasificador_documentos():
     print("\n" + "=" * 50)
     print("MÓDULO 1: Clasificador de Documentos (MobileNetV2)")
@@ -155,7 +177,14 @@ def entrenar_clasificador_documentos():
 
     torch.save(model.state_dict(), os.path.join(MODELS_DIR, "doc_classifier.pth"))
     print(f"✅ Modelo guardado en {MODELS_DIR}/doc_classifier.pth")
-    return {"val_accuracy": round(val_acc, 4), "test_accuracy": round(test_acc, 4)}
+    admitidos = guardar_referencia(
+        model, train_ds.samples, val_ds.samples, test_ds.samples, device
+    )
+    return {
+        "val_accuracy": round(val_acc, 4),
+        "test_accuracy": round(test_acc, 4),
+        "test_documentos_admitidos": round(admitidos, 4),
+    }
 
 
 # ── Módulo 2: Modelo de riesgo crediticio ─────────────────────────────────────

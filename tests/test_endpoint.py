@@ -1,7 +1,9 @@
 """Pruebas HTTP reales contra la API levantada en un puerto libre."""
 import base64
+import io
 import json
 import os
+import random
 import socket
 import sys
 import threading
@@ -16,6 +18,7 @@ import uvicorn
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from api.main import app, cargar_clasificador
+from tests import no_documentos
 
 with open("data/synthetic_images/INE/INE_000.png", "rb") as f:
     IMAGEN = base64.b64encode(f.read()).decode()
@@ -112,6 +115,16 @@ def test_fuera_del_rango_entrenado_no_se_aprueba_solo(url, cambio):
 def test_imagen_invalida(url):
     status, _ = post(url, imagen_base64="no-es-una-imagen")
     assert status == 400
+
+
+@pytest.mark.parametrize("generar", no_documentos.TODAS, ids=lambda f: f.__name__)
+def test_imagen_que_no_es_documento_no_recibe_decision(url, generar):
+    buffer = io.BytesIO()
+    generar(random.Random(3)).save(buffer, format="PNG")
+    status, r = post(url, imagen_base64=base64.b64encode(buffer.getvalue()).decode())
+    assert status == 422
+    assert "no parece" in r["detail"]
+    assert "decision" not in r
 
 
 def test_clasificador_se_carga_en_el_dispositivo_indicado():

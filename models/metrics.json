@@ -1,7 +1,8 @@
 {
   "documentos": {
     "val_accuracy": 0.9938,
-    "test_accuracy": 0.98
+    "test_accuracy": 0.98,
+    "test_documentos_admitidos": 0.995
   },
   "riesgo": {
     "train_auc": 0.9044,

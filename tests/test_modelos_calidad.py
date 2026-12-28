@@ -15,9 +15,11 @@ from sklearn.metrics import roc_auc_score
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import documentos
 import generate_data as g
 import riesgo
 import train as t
+from tests import no_documentos
 
 SEMILLA_NUEVA = 2024
 ROJO, AZUL = (180, 30, 30), (30, 80, 180)
@@ -76,6 +78,29 @@ def test_clasificador_no_depende_del_color(clasificador, color):
 def test_clasificador_generaliza_a_disposicion_no_vista(clasificador):
     acc = accuracy_documentos(clasificador, disposicion=g.DISPOSICION_TEST)
     assert acc >= 0.80
+
+
+# ── Detección de imágenes que no son documentos ────────────────────────────────
+def tasa_admitidas(modelo, imgs):
+    from api.main import cargar_referencia
+    lote = torch.stack([t.transform_eval(i) for i in imgs])
+    with torch.no_grad():
+        admitidas = documentos.es_documento(
+            documentos.extraer_features(modelo, lote), cargar_referencia(torch.device("cpu"))
+        )
+    return admitidas.float().mean().item()
+
+
+@pytest.mark.parametrize("generar", no_documentos.TODAS, ids=lambda f: f.__name__)
+def test_no_documentos_se_descartan(clasificador, generar):
+    rng = random.Random(SEMILLA_NUEVA)
+    assert tasa_admitidas(clasificador, [generar(rng) for _ in range(20)]) <= 0.05
+
+
+def test_documentos_validos_se_admiten(clasificador):
+    rng = random.Random(SEMILLA_NUEVA)
+    imgs = [g.generar_imagen_documento(c, rng) for c in g.CLASES for _ in range(20)]
+    assert tasa_admitidas(clasificador, imgs) >= 0.95
 
 
 # ── Modelo de riesgo ───────────────────────────────────────────────────────────
