@@ -12,7 +12,7 @@ de documentos y evaluación de riesgo por separado, generando tiempos de
 onboarding de días y alto costo operativo.
 
 Este pipeline automatiza ambos pasos en una sola llamada API — aplicable
-directamente a procesos de crédito en instituciones financieras como Banco Azteca.
+directamente a procesos de crédito en instituciones financieras.
 
 ## Arquitectura — Sistema Neuro-Simbólico en 3 Capas
 
