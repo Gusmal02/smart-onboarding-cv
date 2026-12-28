@@ -1,0 +1,8 @@
+# Configuración de Bandit (SAST). Se usa con: bandit -r . -c bandit.yaml -ll
+# Las excepciones puntuales van en el código con "# nosec <regla>".
+exclude_dirs:
+  - .venv
+  - data
+  - models
+  - tests
+  - test_api.py

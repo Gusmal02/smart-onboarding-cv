@@ -1,6 +1,6 @@
 """
 Suite de pruebas unitarias — Smart Onboarding Pipeline
-Valida integridad del pipeline sin depender de modelos entrenados
+Requiere haber ejecutado antes generate_data.py y train.py
 """
 import os
 import sys
@@ -10,6 +10,8 @@ import pandas as pd
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from generate_data import IMGS_POR_CLASE
 
 
 # ── Tests de generación de datos ───────────────────────────────────────────────
@@ -50,8 +52,8 @@ class TestGeneracionDatos:
             ruta = f"data/synthetic_images/{clase}"
             assert os.path.exists(ruta), f"Carpeta faltante: {ruta}"
             imagenes = [f for f in os.listdir(ruta) if f.endswith(".png")]
-            assert len(imagenes) == 80, \
-                f"Se esperaban 80 imágenes en {clase}, hay {len(imagenes)}"
+            assert len(imagenes) == IMGS_POR_CLASE, \
+                f"Se esperaban {IMGS_POR_CLASE} imágenes en {clase}, hay {len(imagenes)}"
 
     def test_imagenes_dimensiones(self):
         """Verifica que las imágenes tienen dimensiones correctas."""
@@ -79,10 +81,14 @@ class TestModelos:
         with open("models/risk_model.pkl", "rb") as f:
             model = pickle.load(f)  # nosec B301
 
-        # Cliente de bajo riesgo obvio
-        X = np.array([[35, 20000, 5, 1, 0, 0, 15000, 0]])
-        pred = model.predict(X)
-        assert pred[0] in [0, 1, 2], f"Predicción fuera de rango: {pred[0]}"
+        X = pd.DataFrame(
+            [
+                [35, 20000, 5, 1, 0, 0, 15000, 0],  # bajo riesgo obvio
+                [22, 3500, 0.3, 6, 90, 0, 80000, 1],  # alto riesgo obvio
+            ],
+            columns=model.feature_name_,
+        )
+        assert list(model.predict(X)) == [0, 2]
 
     def test_modelo_riesgo_probabilidades(self):
         """Verifica que las probabilidades suman 1."""
@@ -90,7 +96,7 @@ class TestModelos:
         with open("models/risk_model.pkl", "rb") as f:
             model = pickle.load(f)  # nosec B301
 
-        X = np.array([[35, 20000, 5, 1, 0, 0, 15000, 0]])
+        X = pd.DataFrame([[35, 20000, 5, 1, 0, 0, 15000, 0]], columns=model.feature_name_)
         probs = model.predict_proba(X)[0]
         assert abs(probs.sum() - 1.0) < 1e-6, \
             f"Probabilidades no suman 1: {probs.sum()}"
@@ -135,7 +141,7 @@ class TestLogicaNegocio:
         import pickle
         with open("models/risk_model.pkl", "rb") as f:
             model = pickle.load(f)  # nosec B301
-        X = np.array([[25, 0.0, 0, 0, 0, 0, 1000, 0]])
+        X = pd.DataFrame([[25, 0.0, 0, 0, 0, 0, 1000, 0]], columns=model.feature_name_)
         try:
             pred = model.predict(X)
             assert pred[0] in [0, 1, 2]

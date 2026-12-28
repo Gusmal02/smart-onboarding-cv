@@ -1,0 +1,16 @@
+{
+  "documentos": {
+    "val_accuracy": 0.9938,
+    "test_accuracy": 0.98
+  },
+  "riesgo": {
+    "train_f1_macro": 0.8574,
+    "cv_f1_macro": 0.8281,
+    "cv_f1_macro_std": 0.0082,
+    "test_f1_macro": 0.8188,
+    "test_accuracy": 0.833,
+    "test_recall_alto_riesgo": 0.8551,
+    "techo_f1_macro": 0.8615,
+    "n_arboles": 300
+  }
+}

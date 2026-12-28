@@ -5,9 +5,8 @@ y devuelve clasificación de documento + perfil de riesgo
 """
 
 import os
-import sys
 import pickle
-import numpy as np
+import pandas as pd
 import torch
 import torch.nn as nn
 from torchvision import models, transforms
@@ -15,13 +14,25 @@ from PIL import Image
 import io
 import base64
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-from typing import Optional
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 # ── Configuración ──────────────────────────────────────────────────────────────
 CLASES_DOC = ["INE", "CURP", "COMPROBANTE_DOMICILIO", "ESTADO_CUENTA"]
 CLASES_RIESGO = ["Bajo Riesgo", "Riesgo Medio", "Alto Riesgo"]
 MODELOS_DIR = "models"
+
+# Rango de los datos de entrenamiento (ver generate_data.py). Fuera de él la
+# predicción no es fiable, así que nunca se aprueba de forma automática.
+RANGO_ENTRENADO = {
+    "edad": (18, 69),
+    "ingreso_mensual": (2000, 80000),
+    "antiguedad_empleo_años": (0, 30),
+    "num_creditos_activos": (0, 7),
+    "dias_mora_historico": (0, 180),
+    "monto_solicitado": (1000, 150000),
+}
 
 app = FastAPI(
     title="Smart Onboarding Pipeline",
@@ -38,8 +49,9 @@ app = FastAPI(
 
 
 # ── Carga de modelos ───────────────────────────────────────────────────────────
-def cargar_clasificador():
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+def cargar_clasificador(device=None):
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = models.mobilenet_v2(weights=None)
     model.classifier = nn.Sequential(
         nn.Dropout(0.2),
@@ -48,10 +60,11 @@ def cargar_clasificador():
     model.load_state_dict(
         torch.load(
             os.path.join(MODELOS_DIR, "doc_classifier.pth"),
-            map_location=device,
+            map_location="cpu",
             weights_only=True,
         )
     )
+    model = model.to(device)
     model.eval()
     return model, device
 
@@ -77,17 +90,9 @@ transform_inferencia = transforms.Compose([
 
 # ── Schemas ────────────────────────────────────────────────────────────────────
 class ClienteRequest(BaseModel):
-    imagen_base64: str
-    edad: int
-    ingreso_mensual: float
-    antiguedad_empleo_años: float
-    num_creditos_activos: int
-    dias_mora_historico: float
-    monto_solicitado: float
-    tiene_buró_negativo: int
-
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        allow_inf_nan=False,
+        json_schema_extra={
             "example": {
                 "imagen_base64": "<base64 de imagen de documento>",
                 "edad": 35,
@@ -98,7 +103,17 @@ class ClienteRequest(BaseModel):
                 "monto_solicitado": 25000.0,
                 "tiene_buró_negativo": 0,
             }
-        }
+        },
+    )
+
+    imagen_base64: str
+    edad: int = Field(ge=18, le=120)
+    ingreso_mensual: float = Field(ge=0)
+    antiguedad_empleo_años: float = Field(ge=0, le=100)
+    num_creditos_activos: int = Field(ge=0)
+    dias_mora_historico: float = Field(ge=0)
+    monto_solicitado: float = Field(gt=0)
+    tiene_buró_negativo: int = Field(ge=0, le=1)
 
 
 class OnboardingResponse(BaseModel):
@@ -129,6 +144,23 @@ def tomar_decision(tipo_doc: str, perfil_riesgo: str, confianza: float) -> tuple
         return "REVISIÓN MANUAL", "Perfil de riesgo medio requiere validación adicional"
 
     return "APROBADO", "Documento válido y perfil de bajo riesgo"
+
+
+def campos_fuera_de_rango(cliente: ClienteRequest) -> list:
+    """Campos con valores que el modelo de riesgo no vio al entrenarse."""
+    return [
+        campo
+        for campo, (minimo, maximo) in RANGO_ENTRENADO.items()
+        if not minimo <= getattr(cliente, campo) <= maximo
+    ]
+
+
+# ── Errores de validación ──────────────────────────────────────────────────────
+@app.exception_handler(RequestValidationError)
+def datos_invalidos(_request, exc: RequestValidationError):
+    """Responde 422 sin repetir el valor recibido (NaN/inf no son JSON válido)."""
+    errores = [{k: e[k] for k in ("type", "loc", "msg")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": errores})
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────────
@@ -167,16 +199,16 @@ def onboarding(cliente: ClienteRequest):
         tipo_documento = CLASES_DOC[idx_doc]
 
     # ── Perfil de riesgo ───────────────────────────────────────────────────
-    features = np.array([[
-        cliente.edad,
-        cliente.ingreso_mensual,
-        cliente.antiguedad_empleo_años,
-        cliente.num_creditos_activos,
-        cliente.dias_mora_historico,
-        CLASES_DOC.index(tipo_documento),  # tipo doc inferido por visión
-        cliente.monto_solicitado,
-        cliente.tiene_buró_negativo,
-    ]])
+    features = pd.DataFrame([{
+        "edad": cliente.edad,
+        "ingreso_mensual": cliente.ingreso_mensual,
+        "antiguedad_empleo_años": cliente.antiguedad_empleo_años,
+        "num_creditos_activos": cliente.num_creditos_activos,
+        "dias_mora_historico": cliente.dias_mora_historico,
+        "tipo_documento": CLASES_DOC.index(tipo_documento),  # inferido por visión
+        "monto_solicitado": cliente.monto_solicitado,
+        "tiene_buró_negativo": cliente.tiene_buró_negativo,
+    }])[clf_riesgo.feature_name_]
 
     pred_riesgo = clf_riesgo.predict(features)[0]
     probs_riesgo = clf_riesgo.predict_proba(features)[0]
@@ -184,6 +216,11 @@ def onboarding(cliente: ClienteRequest):
 
     # ── Decisión neuro-simbólica ───────────────────────────────────────────
     decision, motivo = tomar_decision(tipo_documento, perfil_riesgo, confianza_doc)
+
+    fuera = campos_fuera_de_rango(cliente)
+    if decision == "APROBADO" and fuera:
+        decision = "REVISIÓN MANUAL"
+        motivo = f"Valores fuera del rango evaluable: {', '.join(fuera)}"
 
     return OnboardingResponse(
         tipo_documento=tipo_documento,

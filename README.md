@@ -32,7 +32,7 @@ Imagen del documento + Datos del cliente
 
 │  Estado de cuenta                   │
 
-│  Precisión: 100% (validación)       │
+│  Accuracy: 98% (test sintético)     │
 
 └─────────────────┬───────────────────┘
 
@@ -46,7 +46,7 @@ Imagen del documento + Datos del cliente
 
 │  Bajo / Medio / Alto riesgo         │
 
-│  Accuracy: 94% — F1: 0.90           │
+│  Accuracy: 83% — F1 macro: 0.82     │
 
 └─────────────────┬───────────────────┘
 
@@ -72,16 +72,48 @@ Imagen del documento + Datos del cliente
 | Contenedorización | Docker (usuario no-root) |
 | CI/CD + SAST | GitHub Actions + Bandit |
 | Gestión de entorno | uv (Astral) |
-| Testing | pytest (16 pruebas unitarias) |
+| Testing | pytest (45 pruebas: unitarias, HTTP y de calidad de modelos) |
 
-## Métricas del Modelo de Riesgo
+## Métricas
+
+Todas se calculan con datos **sintéticos**: miden si el pipeline aprende y
+generaliza, no su rendimiento con documentos o clientes reales.
+`train.py` las guarda en [`models/metrics.json`](models/metrics.json).
+
+### Clasificador de documentos
+
+| Conjunto | Accuracy |
+|---|---|
+| Validación (misma distribución) | 0.99 |
+| Test (disposición no vista al entrenar) | **0.98** |
+
+El color es aleatorio en todas las clases, así que el modelo debe fijarse en el
+contenido (foto, código, gráfica o tabla) y no en un atajo visual.
+
+### Modelo de riesgo (test, 2,000 clientes)
 
 | Perfil | Precision | Recall | F1 |
 |---|---|---|---|
-| Bajo Riesgo | 0.99 | 0.97 | 0.98 |
-| Riesgo Medio | 0.90 | 0.94 | 0.92 |
-| Alto Riesgo | 0.82 | 0.78 | 0.80 |
-| **Global** | **0.94** | **0.94** | **0.93** |
+| Bajo Riesgo | 0.91 | 0.88 | 0.89 |
+| Riesgo Medio | 0.80 | 0.78 | 0.79 |
+| Alto Riesgo | 0.71 | 0.86 | 0.78 |
+| **Promedio macro** | **0.81** | **0.84** | **0.82** |
+
+| Control de sobreajuste | F1 macro |
+|---|---|
+| Entrenamiento | 0.86 |
+| Validación cruzada (5 particiones) | 0.83 ± 0.01 |
+| Test | 0.82 |
+| Techo alcanzable | 0.86 |
+
+Las etiquetas incluyen ruido a propósito, porque un impago nunca se explica solo
+con estas variables. El techo es lo que lograría la fórmula exacta sin ruido.
+
+## Validación de entradas
+
+- Datos imposibles (edad menor de 18, montos negativos, NaN…): la API responde **422**.
+- Valores posibles pero fuera del rango de entrenamiento (por ejemplo, un monto
+  mayor de 150,000): nunca se aprueban solos, pasan a **REVISIÓN MANUAL**.
 
 ## Instalación y ejecución local
 
@@ -108,6 +140,7 @@ uvicorn api.main:app --reload
 ## Ejecución con Docker
 
 ```bash
+# Antes, genera los datos y entrena (pasos 3 y 4): la imagen copia models/
 docker build -t smart-onboarding-cv .
 docker run -p 8000:8000 smart-onboarding-cv
 ```
@@ -116,7 +149,7 @@ docker run -p 8000:8000 smart-onboarding-cv
 
 ```bash
 pytest tests/ -v
-# 16 passed
+# 45 passed (requiere haber ejecutado antes los pasos 3 y 4)
 ```
 
 ## Ejemplo de uso
