@@ -25,10 +25,10 @@ CLIENTE = {
     "edad": 35,
     "ingreso_mensual": 18000.0,
     "antiguedad_empleo_años": 4.0,
-    "num_creditos_activos": 1,
-    "dias_mora_historico": 0.0,
     "monto_solicitado": 20000.0,
     "tiene_buró_negativo": 0,
+    "vivienda": "HIPOTECA",
+    "destino": "EDUCACION",
 }
 
 
@@ -67,12 +67,13 @@ def test_cliente_ideal_aprobado(url):
     assert status == 200
     assert r["tipo_documento"] == "INE"
     assert r["decision"] == "APROBADO"
+    assert 0 <= r["probabilidad_impago"] < 0.15
 
 
 def test_cliente_alto_riesgo_rechazado(url):
-    _, r = post(url, edad=22, ingreso_mensual=3500, antiguedad_empleo_años=0.3,
-                num_creditos_activos=6, dias_mora_historico=90,
-                monto_solicitado=80000, tiene_buró_negativo=1)
+    _, r = post(url, edad=22, ingreso_mensual=1500, antiguedad_empleo_años=0.3,
+                monto_solicitado=12000, tiene_buró_negativo=1,
+                vivienda="RENTA", destino="MEDICO")
     assert r["decision"] == "RECHAZADO"
 
 
@@ -81,8 +82,10 @@ def test_cliente_alto_riesgo_rechazado(url):
     {"edad": 5},
     {"ingreso_mensual": -1},
     {"antiguedad_empleo_años": -3},
-    {"num_creditos_activos": -1},
-    {"dias_mora_historico": -10},
+    {"ingreso_mensual": 0},
+    {"vivienda": "CASTILLO"},
+    {"destino": "CASINO"},
+    {"dias_mora_historico": 90},  # campo retirado: no debe ignorarse en silencio
     {"monto_solicitado": -5000},
     {"monto_solicitado": 0},
     {"monto_solicitado": float("nan")},

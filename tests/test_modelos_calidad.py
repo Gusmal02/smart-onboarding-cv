@@ -11,11 +11,12 @@ import sys
 import numpy as np
 import pytest
 import torch
-from sklearn.metrics import f1_score, recall_score
+from sklearn.metrics import roc_auc_score
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import generate_data as g
+import riesgo
 import train as t
 
 SEMILLA_NUEVA = 2024
@@ -35,13 +36,6 @@ def test_misma_semilla_genera_la_misma_imagen():
     a = g.generar_imagen_documento("INE", random.Random(1))
     b = g.generar_imagen_documento("INE", random.Random(1))
     assert a.tobytes() == b.tobytes()
-
-
-def test_etiquetas_de_riesgo_tienen_ruido():
-    """La etiqueta no puede ser una copia exacta de la fórmula."""
-    df = g.crear_clientes(5000, seed=SEMILLA_NUEVA)
-    coincide = (g.perfil_sin_ruido(df) == df["perfil_riesgo"]).mean()
-    assert 0.75 < coincide < 0.97
 
 
 # ── Entrenamiento ──────────────────────────────────────────────────────────────
@@ -86,27 +80,60 @@ def test_clasificador_generaliza_a_disposicion_no_vista(clasificador):
 
 # ── Modelo de riesgo ───────────────────────────────────────────────────────────
 @pytest.fixture(scope="module")
-def riesgo():
+def riesgo_test():
+    """Clientes de test (no usados al entrenar) y su probabilidad de impago."""
     with open("models/risk_model.pkl", "rb") as f:
-        modelo = pickle.load(f)
-    df = g.crear_clientes(5000, seed=SEMILLA_NUEVA)
-    return df, modelo.predict(df[t.FEATURES])
+        modelo = pickle.load(f)["modelo"]
+    _, test = riesgo.separar(riesgo.cargar_datos())
+    return test["impago"], modelo.predict_proba(riesgo.construir_features(test))[:, 1]
 
 
-def test_riesgo_se_acerca_al_techo_alcanzable(riesgo):
-    """El ruido impone un máximo: la fórmula sin ruido. El modelo debe rozarlo."""
-    df, pred = riesgo
-    y = df["perfil_riesgo"]
-    techo = f1_score(y, g.perfil_sin_ruido(df), average="macro")
-    assert f1_score(y, pred, average="macro") >= techo - 0.05
+def test_datos_de_riesgo_sin_duplicados_ni_imposibles():
+    df = riesgo.cargar_datos()
+    assert not df.duplicated().any()
+    assert df["edad"].max() <= 100
+    assert not (df["antiguedad_empleo_años"] > df["edad"] - 14).any()
 
 
-def test_riesgo_detecta_alto_riesgo(riesgo):
-    df, pred = riesgo
-    assert recall_score(df["perfil_riesgo"], pred, labels=[2], average=None)[0] >= 0.75
+def test_train_y_test_de_riesgo_no_se_mezclan():
+    train, test = riesgo.separar(riesgo.cargar_datos())
+    assert not set(train.index) & set(test.index)
+
+
+def test_riesgo_no_usa_columnas_con_fuga():
+    """Calificación y tasa ya contienen la evaluación del prestamista."""
+    df = riesgo.cargar_datos()
+    assert not {"loan_grade", "loan_int_rate"} & set(df.columns)
+
+
+def test_riesgo_ordena_bien_a_los_clientes(riesgo_test):
+    y, prob = riesgo_test
+    assert roc_auc_score(y, prob) >= 0.87
+
+
+def test_probabilidad_de_impago_calibrada(riesgo_test):
+    """La probabilidad media debe parecerse a la tasa real de impago."""
+    y, prob = riesgo_test
+    assert abs(prob.mean() - y.mean()) < 0.02
+
+
+def test_cada_nivel_tiene_mas_impago_que_el_anterior(riesgo_test):
+    y, prob = riesgo_test
+    niveles = np.array([riesgo.perfil(p) for p in prob])
+    bajo, medio, alto = (y[niveles == n].mean() for n in riesgo.PERFILES)
+    assert bajo < 0.08 < medio < 0.5 < alto
 
 
 def test_riesgo_sin_sobreajuste():
     with open("models/metrics.json", encoding="utf-8") as f:
         m = json.load(f)["riesgo"]
-    assert m["train_f1_macro"] - m["test_f1_macro"] < 0.05
+    assert m["train_auc"] - m["test_auc"] < 0.03
+
+
+@pytest.mark.parametrize("prob, nivel", [
+    (0.0, "Bajo Riesgo"), (0.1499, "Bajo Riesgo"),
+    (0.15, "Riesgo Medio"), (0.4999, "Riesgo Medio"),
+    (0.50, "Alto Riesgo"), (1.0, "Alto Riesgo"),
+])
+def test_cortes_de_perfil(prob, nivel):
+    assert riesgo.perfil(prob) == nivel

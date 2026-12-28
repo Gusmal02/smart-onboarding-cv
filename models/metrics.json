@@ -4,13 +4,27 @@
     "test_accuracy": 0.98
   },
   "riesgo": {
-    "train_f1_macro": 0.8574,
-    "cv_f1_macro": 0.8281,
-    "cv_f1_macro_std": 0.0082,
-    "test_f1_macro": 0.8188,
-    "test_accuracy": 0.833,
-    "test_recall_alto_riesgo": 0.8551,
-    "techo_f1_macro": 0.8615,
-    "n_arboles": 300
+    "train_auc": 0.9044,
+    "cv_auc": 0.8914,
+    "cv_auc_std": 0.002,
+    "test_auc": 0.8995,
+    "test_pr_auc": 0.8126,
+    "test_brier": 0.0846,
+    "test_tasa_impago": 0.2193,
+    "n_arboles": 500,
+    "niveles_test": {
+      "Bajo Riesgo": {
+        "clientes": 0.6257,
+        "impago": 0.0561
+      },
+      "Riesgo Medio": {
+        "clientes": 0.2475,
+        "impago": 0.2679
+      },
+      "Alto Riesgo": {
+        "clientes": 0.1268,
+        "impago": 0.9295
+      }
+    }
   }
 }

@@ -13,26 +13,20 @@ import pickle
 
 import lightgbm as lgb
 import numpy as np
-import pandas as pd
 import torch
 import torch.nn as nn
 from PIL import Image
-from sklearn.metrics import accuracy_score, classification_report, f1_score, recall_score
+from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 from torch.utils.data import DataLoader, Dataset
 from torchvision import models, transforms
 
-from generate_data import CLASES, CSV_PATH, IMG_DIR, IMG_TEST_DIR, perfil_sin_ruido
+import riesgo
+from generate_data import CLASES, IMG_DIR, IMG_TEST_DIR
 
 RANDOM_SEED = 42
 MODELS_DIR = "models"
 EPOCHS = 10
-FEATURES = [
-    "edad", "ingreso_mensual", "antiguedad_empleo_años",
-    "num_creditos_activos", "dias_mora_historico",
-    "tipo_documento", "monto_solicitado", "tiene_buró_negativo",
-]
-
 _normalizar = transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
 
 # Sin volteo horizontal: un documento en espejo no existe en la práctica
@@ -166,6 +160,7 @@ def entrenar_clasificador_documentos():
 
 # ── Módulo 2: Modelo de riesgo crediticio ─────────────────────────────────────
 def crear_modelo_riesgo(n_estimators):
+    # Sin class_weight: distorsionaría la probabilidad de impago
     return lgb.LGBMClassifier(
         n_estimators=n_estimators,
         learning_rate=0.05,
@@ -174,7 +169,6 @@ def crear_modelo_riesgo(n_estimators):
         reg_lambda=20,
         subsample=0.8,
         subsample_freq=1,
-        class_weight="balanced",
         random_state=RANDOM_SEED,
         verbose=-1,
     )
@@ -185,51 +179,56 @@ def entrenar_modelo_riesgo():
     print("MÓDULO 2: Modelo de Riesgo Crediticio (LightGBM)")
     print("=" * 50)
 
-    df = pd.read_csv(CSV_PATH)
-    y = df["perfil_riesgo"]
-    df_train, df_test, y_train, y_test = train_test_split(
-        df, y, test_size=0.2, random_state=RANDOM_SEED, stratify=y
-    )
-    X_train, X_test = df_train[FEATURES], df_test[FEATURES]
+    train, test = riesgo.separar(riesgo.cargar_datos())
+    X_train, y_train = riesgo.construir_features(train), train["impago"]
+    X_test, y_test = riesgo.construir_features(test), test["impago"].to_numpy()
 
     # Early stopping con una partición de train; el test no interviene
     X_fit, X_val, y_fit, y_val = train_test_split(
         X_train, y_train, test_size=0.2, random_state=RANDOM_SEED, stratify=y_train
     )
-    buscador = crear_modelo_riesgo(300)
+    buscador = crear_modelo_riesgo(500)
     buscador.fit(X_fit, y_fit, eval_set=[(X_val, y_val)],
                  callbacks=[lgb.early_stopping(50, verbose=False)])
     n_arboles = buscador.best_iteration_
 
     cv = cross_val_score(
-        crear_modelo_riesgo(n_arboles), X_train, y_train, scoring="f1_macro",
+        crear_modelo_riesgo(n_arboles), X_train, y_train, scoring="roc_auc",
         cv=StratifiedKFold(5, shuffle=True, random_state=RANDOM_SEED),
     )
     model = crear_modelo_riesgo(n_arboles).fit(X_train, y_train)
 
-    y_pred = model.predict(X_test)
+    prob = model.predict_proba(X_test)[:, 1]
     metricas = {
-        "train_f1_macro": f1_score(y_train, model.predict(X_train), average="macro"),
-        "cv_f1_macro": cv.mean(),
-        "cv_f1_macro_std": cv.std(),
-        "test_f1_macro": f1_score(y_test, y_pred, average="macro"),
-        "test_accuracy": accuracy_score(y_test, y_pred),
-        "test_recall_alto_riesgo": recall_score(y_test, y_pred, labels=[2], average=None)[0],
-        "techo_f1_macro": f1_score(y_test, perfil_sin_ruido(df_test), average="macro"),
+        "train_auc": roc_auc_score(y_train, model.predict_proba(X_train)[:, 1]),
+        "cv_auc": cv.mean(),
+        "cv_auc_std": cv.std(),
+        "test_auc": roc_auc_score(y_test, prob),
+        "test_pr_auc": average_precision_score(y_test, prob),
+        "test_brier": brier_score_loss(y_test, prob),
+        "test_tasa_impago": y_test.mean(),
     }
     metricas = {k: round(float(v), 4) for k, v in metricas.items()}
     metricas["n_arboles"] = int(n_arboles)
 
-    print("\nReporte de clasificación (test):")
-    print(classification_report(
-        y_test, y_pred,
-        target_names=["Bajo Riesgo", "Riesgo Medio", "Alto Riesgo"]
-    ))
-    for k, v in metricas.items():
-        print(f"   {k}: {v}")
+    niveles = np.array([riesgo.perfil(p) for p in prob])
+    metricas["niveles_test"] = {
+        nivel: {
+            "clientes": round(float((niveles == nivel).mean()), 4),
+            "impago": round(float(y_test[niveles == nivel].mean()), 4),
+        }
+        for nivel in riesgo.PERFILES
+    }
+    print(json.dumps(metricas, indent=2, ensure_ascii=False))
 
+    # El rango entrenado viaja con el modelo: la API no aprueba fuera de él
+    rango = {
+        campo: tuple(float(v) for v in train[campo].quantile([0.001, 0.999]))
+        for campo in riesgo.NUMERICAS
+    }
     with open(os.path.join(MODELS_DIR, "risk_model.pkl"), "wb") as f:
-        pickle.dump(model, f)
+        pickle.dump({"modelo": model, "rango": rango}, f)
+    print(f"Rango evaluable: {rango}")
     print(f"✅ Modelo guardado en {MODELS_DIR}/risk_model.pkl")
     return metricas
 
@@ -246,5 +245,5 @@ if __name__ == "__main__":
         "riesgo": entrenar_modelo_riesgo(),
     }
     with open(os.path.join(MODELS_DIR, "metrics.json"), "w", encoding="utf-8") as f:
-        json.dump(metricas, f, indent=2)
+        json.dump(metricas, f, indent=2, ensure_ascii=False)
     print("\n✅ Ambos modelos entrenados. Siguiente paso: api/main.py")

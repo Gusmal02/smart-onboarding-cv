@@ -18,22 +18,22 @@ payload_bajo = {
     "edad": 35,
     "ingreso_mensual": 18000.0,
     "antiguedad_empleo_años": 4.0,
-    "num_creditos_activos": 1,
-    "dias_mora_historico": 0.0,
     "monto_solicitado": 20000.0,
     "tiene_buró_negativo": 0,
+    "vivienda": "HIPOTECA",
+    "destino": "EDUCACION",
 }
 
 # Payload de prueba — cliente de alto riesgo
 payload_alto = {
     "imagen_base64": img_b64,
     "edad": 22,
-    "ingreso_mensual": 3500.0,
+    "ingreso_mensual": 1500.0,
     "antiguedad_empleo_años": 0.3,
-    "num_creditos_activos": 6,
-    "dias_mora_historico": 90.0,
-    "monto_solicitado": 80000.0,
+    "monto_solicitado": 12000.0,
     "tiene_buró_negativo": 1,
+    "vivienda": "RENTA",
+    "destino": "MEDICO",
 }
 
 def llamar_api(payload, etiqueta):
@@ -53,7 +53,7 @@ def llamar_api(payload, etiqueta):
             print(f"Documento detectado : {result['tipo_documento']}")
             print(f"Confianza           : {result['confianza_documento']*100:.1f}%")
             print(f"Perfil de riesgo    : {result['perfil_riesgo']}")
-            print(f"Probabilidades      : {result['probabilidades_riesgo']}")
+            print(f"Prob. de impago     : {result['probabilidad_impago']*100:.1f}%")
             print(f"DECISIÓN            : {result['decision']}")
             print(f"Motivo              : {result['motivo']}")
     except urllib.error.HTTPError as e:

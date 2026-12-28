@@ -46,7 +46,7 @@ Imagen del documento + Datos del cliente
 
 │  Bajo / Medio / Alto riesgo         │
 
-│  Accuracy: 83% — F1 macro: 0.82     │
+│  AUC: 0.90 (test)                   │
 
 └─────────────────┬───────────────────┘
 
@@ -72,15 +72,15 @@ Imagen del documento + Datos del cliente
 | Contenedorización | Docker (usuario no-root) |
 | CI/CD + SAST | GitHub Actions + Bandit |
 | Gestión de entorno | uv (Astral) |
-| Testing | pytest (45 pruebas: unitarias, HTTP y de calidad de modelos) |
+| Testing | pytest (49 pruebas: unitarias, HTTP y de calidad de modelos) |
 
 ## Métricas
 
-Todas se calculan con datos **sintéticos**: miden si el pipeline aprende y
-generaliza, no su rendimiento con documentos o clientes reales.
+Miden si el pipeline aprende y generaliza con los datos disponibles, no su
+rendimiento con documentos o clientes reales (ver [Limitaciones](#limitaciones)).
 `train.py` las guarda en [`models/metrics.json`](models/metrics.json).
 
-### Clasificador de documentos
+### Clasificador de documentos (imágenes sintéticas)
 
 | Conjunto | Accuracy |
 |---|---|
@@ -90,30 +90,42 @@ generaliza, no su rendimiento con documentos o clientes reales.
 El color es aleatorio en todas las clases, así que el modelo debe fijarse en el
 contenido (foto, código, gráfica o tabla) y no en un atajo visual.
 
-### Modelo de riesgo (test, 2,000 clientes)
+### Modelo de riesgo
 
-| Perfil | Precision | Recall | F1 |
-|---|---|---|---|
-| Bajo Riesgo | 0.91 | 0.88 | 0.89 |
-| Riesgo Medio | 0.80 | 0.78 | 0.79 |
-| Alto Riesgo | 0.71 | 0.86 | 0.78 |
-| **Promedio macro** | **0.81** | **0.84** | **0.82** |
+Entrenado con [Credit Risk Dataset](https://www.kaggle.com/datasets/laotse/credit-risk-dataset)
+(licencia CC0, 32,581 registros), incluido en `datasets/`. Predice la
+probabilidad de impago.
 
-| Control de sobreajuste | F1 macro |
+| Control de sobreajuste | AUC |
 |---|---|
-| Entrenamiento | 0.86 |
-| Validación cruzada (5 particiones) | 0.83 ± 0.01 |
-| Test | 0.82 |
-| Techo alcanzable | 0.86 |
+| Entrenamiento | 0.90 |
+| Validación cruzada (5 particiones) | 0.89 |
+| Test | **0.90** |
 
-Las etiquetas incluyen ruido a propósito, porque un impago nunca se explica solo
-con estas variables. El techo es lo que lograría la fórmula exacta sin ruido.
+| Nivel (test) | Probabilidad de impago | Clientes | Impago observado |
+|---|---|---|---|
+| Bajo Riesgo | menos de 15% | 63% | 5.6% |
+| Riesgo Medio | 15% a 50% | 25% | 26.8% |
+| Alto Riesgo | 50% o más | 13% | 93.0% |
+
+- Los cortes de 15% y 50% son de ejemplo: fijarlos es una decisión de negocio
+  (`riesgo.py`).
+- Se excluyen `loan_grade` y `loan_int_rate`: ya contienen la evaluación del
+  prestamista. Con ellas el AUC sube a 0.94, pero sería una fuga de información.
+
+## Limitaciones
+
+- Las imágenes son sintéticas: el clasificador no se ha probado con documentos reales.
+- El autor del dataset de riesgo indica que sus columnas simulan datos de buró, y
+  no son de México. Los importes están en la moneda del dataset, no en pesos.
+- Usarlo en producción exigiría datos propios, análisis de sesgo (la edad es una
+  variable del modelo) y monitoreo.
 
 ## Validación de entradas
 
 - Datos imposibles (edad menor de 18, montos negativos, NaN…): la API responde **422**.
 - Valores posibles pero fuera del rango de entrenamiento (por ejemplo, un monto
-  mayor de 150,000): nunca se aprueban solos, pasan a **REVISIÓN MANUAL**.
+  mayor de 35,000): nunca se aprueban solos, pasan a **REVISIÓN MANUAL**.
 
 ## Instalación y ejecución local
 
@@ -127,7 +139,7 @@ uv venv
 .venv\Scripts\activate
 uv pip install -r requirements.txt
 
-# 3. Generar datos sintéticos
+# 3. Generar imágenes sintéticas
 python generate_data.py
 
 # 4. Entrenar modelos
@@ -149,7 +161,7 @@ docker run -p 8000:8000 smart-onboarding-cv
 
 ```bash
 pytest tests/ -v
-# 45 passed (requiere haber ejecutado antes los pasos 3 y 4)
+# 49 passed (requiere haber ejecutado antes los pasos 3 y 4)
 ```
 
 ## Ejemplo de uso
@@ -162,22 +174,18 @@ POST /onboarding
   "edad": 35,
   "ingreso_mensual": 18000,
   "antiguedad_empleo_años": 4.0,
-  "num_creditos_activos": 1,
-  "dias_mora_historico": 0,
   "monto_solicitado": 20000,
-  "tiene_buró_negativo": 0
+  "tiene_buró_negativo": 0,
+  "vivienda": "HIPOTECA",
+  "destino": "EDUCACION"
 }
 
 Respuesta:
 {
   "tipo_documento": "INE",
-  "confianza_documento": 0.952,
+  "confianza_documento": 0.9645,
   "perfil_riesgo": "Bajo Riesgo",
-  "probabilidades_riesgo": {
-    "bajo_riesgo": 0.9999,
-    "riesgo_medio": 0.0001,
-    "alto_riesgo": 0.0
-  },
+  "probabilidad_impago": 0.0365,
   "decision": "APROBADO",
   "motivo": "Documento válido y perfil de bajo riesgo"
 }

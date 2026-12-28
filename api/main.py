@@ -17,22 +17,13 @@ from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
+
+import riesgo
 
 # ── Configuración ──────────────────────────────────────────────────────────────
 CLASES_DOC = ["INE", "CURP", "COMPROBANTE_DOMICILIO", "ESTADO_CUENTA"]
-CLASES_RIESGO = ["Bajo Riesgo", "Riesgo Medio", "Alto Riesgo"]
 MODELOS_DIR = "models"
-
-# Rango de los datos de entrenamiento (ver generate_data.py). Fuera de él la
-# predicción no es fiable, así que nunca se aprueba de forma automática.
-RANGO_ENTRENADO = {
-    "edad": (18, 69),
-    "ingreso_mensual": (2000, 80000),
-    "antiguedad_empleo_años": (0, 30),
-    "num_creditos_activos": (0, 7),
-    "dias_mora_historico": (0, 180),
-    "monto_solicitado": (1000, 150000),
-}
 
 app = FastAPI(
     title="Smart Onboarding Pipeline",
@@ -71,13 +62,14 @@ def cargar_clasificador(device=None):
 
 def cargar_modelo_riesgo():
     with open(os.path.join(MODELOS_DIR, "risk_model.pkl"), "rb") as f:
-        return pickle.load(f)  # nosec B301
+        paquete = pickle.load(f)  # nosec B301
+    return paquete["modelo"], paquete["rango"]
 
 
 # Carga al iniciar
 print("Cargando modelos...")
 clf_doc, device = cargar_clasificador()
-clf_riesgo = cargar_modelo_riesgo()
+clf_riesgo, RANGO_ENTRENADO = cargar_modelo_riesgo()
 print("✅ Modelos listos")
 
 # Transform para inferencia
@@ -92,35 +84,36 @@ transform_inferencia = transforms.Compose([
 class ClienteRequest(BaseModel):
     model_config = ConfigDict(
         allow_inf_nan=False,
+        extra="forbid",
         json_schema_extra={
             "example": {
                 "imagen_base64": "<base64 de imagen de documento>",
                 "edad": 35,
                 "ingreso_mensual": 15000.0,
                 "antiguedad_empleo_años": 3.5,
-                "num_creditos_activos": 2,
-                "dias_mora_historico": 0.0,
-                "monto_solicitado": 25000.0,
+                "monto_solicitado": 20000.0,
                 "tiene_buró_negativo": 0,
+                "vivienda": "HIPOTECA",
+                "destino": "EDUCACION",
             }
         },
     )
 
     imagen_base64: str
     edad: int = Field(ge=18, le=120)
-    ingreso_mensual: float = Field(ge=0)
+    ingreso_mensual: float = Field(gt=0)
     antiguedad_empleo_años: float = Field(ge=0, le=100)
-    num_creditos_activos: int = Field(ge=0)
-    dias_mora_historico: float = Field(ge=0)
     monto_solicitado: float = Field(gt=0)
     tiene_buró_negativo: int = Field(ge=0, le=1)
+    vivienda: Literal[tuple(riesgo.VIVIENDA.values())]
+    destino: Literal[tuple(riesgo.DESTINO.values())]
 
 
 class OnboardingResponse(BaseModel):
     tipo_documento: str
     confianza_documento: float
     perfil_riesgo: str
-    probabilidades_riesgo: dict
+    probabilidad_impago: float
     decision: str
     motivo: str
 
@@ -199,20 +192,9 @@ def onboarding(cliente: ClienteRequest):
         tipo_documento = CLASES_DOC[idx_doc]
 
     # ── Perfil de riesgo ───────────────────────────────────────────────────
-    features = pd.DataFrame([{
-        "edad": cliente.edad,
-        "ingreso_mensual": cliente.ingreso_mensual,
-        "antiguedad_empleo_años": cliente.antiguedad_empleo_años,
-        "num_creditos_activos": cliente.num_creditos_activos,
-        "dias_mora_historico": cliente.dias_mora_historico,
-        "tipo_documento": CLASES_DOC.index(tipo_documento),  # inferido por visión
-        "monto_solicitado": cliente.monto_solicitado,
-        "tiene_buró_negativo": cliente.tiene_buró_negativo,
-    }])[clf_riesgo.feature_name_]
-
-    pred_riesgo = clf_riesgo.predict(features)[0]
-    probs_riesgo = clf_riesgo.predict_proba(features)[0]
-    perfil_riesgo = CLASES_RIESGO[pred_riesgo]
+    datos = pd.DataFrame([cliente.model_dump(exclude={"imagen_base64"})])
+    prob_impago = float(clf_riesgo.predict_proba(riesgo.construir_features(datos))[0, 1])
+    perfil_riesgo = riesgo.perfil(prob_impago)
 
     # ── Decisión neuro-simbólica ───────────────────────────────────────────
     decision, motivo = tomar_decision(tipo_documento, perfil_riesgo, confianza_doc)
@@ -226,11 +208,7 @@ def onboarding(cliente: ClienteRequest):
         tipo_documento=tipo_documento,
         confianza_documento=round(confianza_doc, 4),
         perfil_riesgo=perfil_riesgo,
-        probabilidades_riesgo={
-            "bajo_riesgo": round(float(probs_riesgo[0]), 4),
-            "riesgo_medio": round(float(probs_riesgo[1]), 4),
-            "alto_riesgo": round(float(probs_riesgo[2]), 4),
-        },
+        probabilidad_impago=round(prob_impago, 4),
         decision=decision,
         motivo=motivo,
     )

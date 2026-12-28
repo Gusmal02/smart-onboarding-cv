@@ -1,7 +1,6 @@
 """
 Generador de datos sintéticos para Smart Onboarding Pipeline
-- Imágenes de documentos simuladas con PIL
-- Dataset tabular de perfiles de riesgo crediticio
+Crea imágenes de documentos simuladas con PIL.
 
 El color NO depende de la clase: cada documento se distingue por su contenido
 (foto, código, gráfica o tabla), para que el clasificador no aprenda un atajo.
@@ -13,7 +12,6 @@ import random
 import unicodedata
 
 import numpy as np
-import pandas as pd
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 # ── Configuración ──────────────────────────────────────────────────────────────
@@ -26,20 +24,13 @@ TITULOS = {
 }
 IMG_DIR = "data/synthetic_images"
 IMG_TEST_DIR = "data/synthetic_images_test"
-CSV_PATH = "data/synthetic_clients.csv"
 IMGS_POR_CLASE = 200
 IMGS_TEST_POR_CLASE = 50
-N_CLIENTES = 10000
 RANDOM_SEED = 42
 
 # Posición del elemento principal. La del test nunca aparece al entrenar.
 DISPOSICIONES_TRAIN = ("izquierda", "derecha")
 DISPOSICION_TEST = "centro"
-
-# Desviación del ruido que se suma al puntaje de riesgo: representa todo lo que
-# influye en un impago y no está en las variables.
-RUIDO_RIESGO = 0.7
-
 
 # ── Generador de imágenes ──────────────────────────────────────────────────────
 def color_aleatorio(rng: random.Random) -> tuple:
@@ -181,66 +172,10 @@ def generar_dataset_imagenes():
         print(f"✅ {len(CLASES) * n} imágenes generadas en {carpeta}/")
 
 
-# ── Generador de perfiles de riesgo ───────────────────────────────────────────
-def puntaje_riesgo(df: pd.DataFrame) -> pd.Series:
-    """Puntaje según reglas de negocio (mayor = más riesgo)."""
-    return (
-        2 * (df["ingreso_mensual"] < 5000)
-        + 3 * (df["dias_mora_historico"] > 30)
-        + 2 * (df["tiene_buró_negativo"] == 1)
-        + 1 * (df["num_creditos_activos"] > 4)
-        + 1 * (df["antiguedad_empleo_años"] < 1)
-        + 2 * (df["monto_solicitado"] / df["ingreso_mensual"].clip(lower=1) > 5)
-    )
-
-
-def _perfil(puntaje) -> np.ndarray:
-    """0 = bajo (≤2), 1 = medio (3 a 5), 2 = alto (≥6)."""
-    return np.digitize(puntaje, [2.5, 5.5])
-
-
-def perfil_sin_ruido(df: pd.DataFrame) -> np.ndarray:
-    """Predicción ideal: marca el techo que puede alcanzar cualquier modelo."""
-    return _perfil(puntaje_riesgo(df))
-
-
-def crear_clientes(n: int, seed: int) -> pd.DataFrame:
-    """Crea clientes sintéticos con su perfil de riesgo (con ruido)."""
-    rng = np.random.default_rng(seed)
-    df = pd.DataFrame({
-        "edad": rng.integers(18, 70, n),
-        "ingreso_mensual": rng.exponential(8000, n).clip(2000, 80000),
-        "antiguedad_empleo_años": rng.exponential(3, n).clip(0, 30),
-        "num_creditos_activos": rng.integers(0, 8, n),
-        "dias_mora_historico": rng.exponential(15, n).clip(0, 180),
-        # 0=INE, 1=CURP, 2=Comprobante, 3=Estado de cuenta
-        "tipo_documento": rng.choice(4, n, p=[0.6, 0.2, 0.1, 0.1]),
-        "monto_solicitado": rng.exponential(15000, n).clip(1000, 150000),
-        "tiene_buró_negativo": rng.choice(2, n, p=[0.75, 0.25]),
-    })
-    df["perfil_riesgo"] = _perfil(puntaje_riesgo(df) + rng.normal(0, RUIDO_RIESGO, n))
-    return df
-
-
-def generar_dataset_clientes(n: int = N_CLIENTES) -> pd.DataFrame:
-    """Genera y guarda el dataset tabular de clientes."""
-    df = crear_clientes(n, RANDOM_SEED)
-    os.makedirs("data", exist_ok=True)
-    df.to_csv(CSV_PATH, index=False)
-
-    dist = df["perfil_riesgo"].value_counts()
-    print(f"✅ Dataset de {n} clientes generado en {CSV_PATH}")
-    print(f"   Bajo riesgo:  {dist.get(0, 0)} clientes")
-    print(f"   Riesgo medio: {dist.get(1, 0)} clientes")
-    print(f"   Alto riesgo:  {dist.get(2, 0)} clientes")
-    return df
-
-
 # ── Main ───────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     print("=" * 50)
     print("Smart Onboarding Pipeline — Generador de Datos")
     print("=" * 50)
     generar_dataset_imagenes()
-    generar_dataset_clientes()
     print("\n✅ Datos listos. Ejecuta train.py para entrenar los modelos.")
